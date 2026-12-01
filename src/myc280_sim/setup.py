@@ -26,6 +26,7 @@ setup(
             'random_collision_test = myc280_sim.random_collision_test:main',
             'cube_approach = scripts.cube_approach:main',
             'cube_approachv2 = scripts.cube_approachv2:main',
+            'cav3 = scripts.cav3:main',
         ],
     },
 )

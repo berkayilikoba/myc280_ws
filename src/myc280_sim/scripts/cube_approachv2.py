@@ -7,10 +7,10 @@ import time
 import rclpy
 from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Pose, PoseStamped
-from moveit_msgs.msg import (CollisionObject, Constraints, JointConstraint, ObjectColor,
+from moveit_msgs.msg import (AttachedCollisionObject, CollisionObject, ObjectColor,
                              PlanningScene, PlanningSceneComponents, RobotState)
-from moveit_msgs.srv import (ApplyPlanningScene, GetCartesianPath, GetMotionPlan,
-                             GetPlanningScene, GetPositionIK, GetStateValidity)
+from moveit_msgs.srv import (ApplyPlanningScene, GetCartesianPath, GetPlanningScene,
+                             GetPositionIK, GetStateValidity)
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from shape_msgs.msg import SolidPrimitive
@@ -21,6 +21,7 @@ JOINTS = ['joint2_to_joint1', 'joint3_to_joint2', 'joint4_to_joint3',
 WHEELS = ['front_left_wheel', 'front_right_wheel', 'rear_left_wheel', 'rear_right_wheel']
 HOME_Q = [0.0] * len(JOINTS)
 CUBE_ID = 'cube'
+GRIPPER_ID = 'gripper'
 
 
 def multiplyQuat(a, b):
@@ -79,33 +80,25 @@ def lerpPath(startQ, endQ, steps=40):
             for i in range(0, steps + 1)]
 
 
-def densify(qs, stepsPerSegment=10):
-    """OMPL yolunun seyrek noktalarını sık noktalara böler (hem kontrol hem oynatma için)."""
-    if len(qs) < 2:
-        return list(qs)
-    out = []
-    for a, b in zip(qs, qs[1:]):
-        out.extend(lerpPath(a, b, stepsPerSegment)[:-1])
-    out.append(list(qs[-1]))
-    return out
-
-
 class CubeApproach(Node):
     def __init__(self):
         super().__init__('cube_approach')
         defaults = [('group', 'arm_group'), ('ee_link', 'joint6_flange'), ('frame', 'joint1'),
+                    ('gripper_len', 0.09),
+                    ('gripper_radius', 0.025),
+                    ('touch_links', 'joint6_flange,joint6output_to_joint6'),
                     ('random', True),
+                    ('unreachable_prob', 0.20),
+                    ('max_sample_tries', 40),
                     ('cube_x', 0.17), ('cube_y', 0.0), ('cube_z', 0.10),
                     ('cube_size', 0.04),
                     ('r_min', 0.10), ('r_max', 0.26),
                     ('z_min', 0.0), ('z_max', 0.25),
                     ('approach', 'top'),
-                    ('stop_distance', 0.05),
+                    ('stop_distance', 0.0),
                     ('approach_len', 0.08),
                     ('num_candidates', 24),
-                    ('check_points', 0),      # 0 = yolun tüm noktaları kontrol edilir
-                    ('use_ompl', True),       # lerp yolu çarpışırsa OMPL ile yeniden planla
-                    ('planning_time', 2.0),
+                    ('check_points', 0),
                     ('debug', False),
                     ('hold_time', 5.0),
                     ('pause_time', 3.0),
@@ -116,7 +109,13 @@ class CubeApproach(Node):
         self.group = p('group').value
         self.ee = p('ee_link').value
         self.frame = p('frame').value
+        self.gripperLen = float(p('gripper_len').value)
+        self.gripperRadius = float(p('gripper_radius').value)
+        self.touchLinks = [t.strip() for t in str(p('touch_links').value).split(',')
+                           if t.strip()]
         self.random = bool(p('random').value)
+        self.unreachableProb = min(max(float(p('unreachable_prob').value), 0.0), 1.0)
+        self.maxSampleTries = max(int(p('max_sample_tries').value), 1)
         self.fixedCube = (float(p('cube_x').value), float(p('cube_y').value),
                           float(p('cube_z').value))
         self.size = float(p('cube_size').value)
@@ -126,8 +125,6 @@ class CubeApproach(Node):
         self.stop = float(p('stop_distance').value)
         self.appLen = float(p('approach_len').value)
         self.checkPoints = int(p('check_points').value)
-        self.useOmpl = bool(p('use_ompl').value)
-        self.planTime = float(p('planning_time').value)
         self.debug = bool(p('debug').value)
         self.hold = float(p('hold_time').value)
         self.pause = float(p('pause_time').value)
@@ -144,7 +141,6 @@ class CubeApproach(Node):
         self.sceneCli = self.create_client(ApplyPlanningScene, '/apply_planning_scene')
         self.validCli = self.create_client(GetStateValidity, '/check_state_validity')
         self.getSceneCli = self.create_client(GetPlanningScene, '/get_planning_scene')
-        self.planCli = self.create_client(GetMotionPlan, '/plan_kinematic_path')
 
     def publishJointStates(self):
         msg = JointState()
@@ -204,6 +200,42 @@ class CubeApproach(Node):
         ps.orientation.x, ps.orientation.y, ps.orientation.z, ps.orientation.w = \
             [float(v) for v in quat]
         return ps
+
+    def attachGripper(self):
+        if self.gripperLen <= 0.0:
+            return True
+        aco = AttachedCollisionObject()
+        aco.link_name = self.ee
+        aco.object.header.frame_id = self.ee
+        aco.object.id = GRIPPER_ID
+        aco.object.operation = CollisionObject.ADD
+
+        cyl = SolidPrimitive()
+        cyl.type = SolidPrimitive.CYLINDER
+        cyl.dimensions = [self.gripperLen, self.gripperRadius]
+
+        aco.object.primitives = [cyl]
+        aco.object.primitive_poses = [
+            self.buildPose((0.0, 0.0, self.gripperLen / 2.0), (0.0, 0.0, 0.0, 1.0))]
+        aco.touch_links = list(self.touchLinks)
+
+        scene = PlanningScene()
+        scene.is_diff = True
+        scene.robot_state.attached_collision_objects = [aco]
+        scene.robot_state.is_diff = True
+        scene.object_colors = [ObjectColor(id=GRIPPER_ID,
+                                           color=ColorRGBA(r=0.2, g=0.6, b=1.0, a=0.85))]
+
+        req = ApplyPlanningScene.Request()
+        req.scene = scene
+        res = self.callService(self.sceneCli, req)
+        if res is None or not res.success:
+            self.get_logger().error('Gripper sahneye eklenemedi.')
+            return False
+        self.get_logger().info(
+            f'Gripper eklendi: {GRIPPER_ID} ({self.gripperLen * 100:.1f} cm), '
+            f'link={self.ee}')
+        return True
 
     def addCube(self, xyz):
         co = CollisionObject()
@@ -265,8 +297,8 @@ class CubeApproach(Node):
         r.pose_stamped.header.frame_id = self.frame
         r.pose_stamped.pose = self.buildPose(xyz, quat)
         r.robot_state = self.buildRobotState(seed)
-        r.avoid_collisions = True          # DÜZELTME: kendi kendine / küple çarpışan çözümleri ele
-        r.timeout = Duration(sec=0, nanosec=100_000_000)
+        r.avoid_collisions = False
+        r.timeout = Duration(sec=0, nanosec=150_000_000)
         res = self.callService(self.ikCli, req)
         if res is None or res.error_code.val != 1:
             return None
@@ -284,7 +316,7 @@ class CubeApproach(Node):
         req.waypoints = [self.buildPose(xyz, quat)]
         req.max_step = 0.005
         req.jump_threshold = 0.0
-        req.avoid_collisions = True        # DÜZELTME
+        req.avoid_collisions = False
         return self.callService(self.cartCli, req, timeout=10.0)
 
     def checkValidity(self, q):
@@ -316,77 +348,31 @@ class CubeApproach(Node):
                 return False, i / max(n - 1, 1), pairs
         return True, 1.0, []
 
-    def planJointSpace(self, startQ, goalQ):
-        """OMPL ile çarpışmasız eklem-uzayı yolu. Başarısızsa None."""
-        if not self.planCli.wait_for_service(timeout_sec=1.0):
-            return None
-        req = GetMotionPlan.Request()
-        mr = req.motion_plan_request
-        mr.group_name = self.group
-        mr.start_state = self.buildRobotState(dict(zip(JOINTS, startQ)))
-        goal = Constraints()
-        for j, v in zip(JOINTS, goalQ):
-            goal.joint_constraints.append(JointConstraint(
-                joint_name=j, position=float(v),
-                tolerance_above=1e-3, tolerance_below=1e-3, weight=1.0))
-        mr.goal_constraints = [goal]
-        mr.num_planning_attempts = 5
-        mr.allowed_planning_time = self.planTime
-        mr.max_velocity_scaling_factor = 1.0
-        mr.max_acceleration_scaling_factor = 1.0
-        res = self.callService(self.planCli, req, timeout=self.planTime + 5.0)
-        if res is None or res.motion_plan_response.error_code.val != 1:
-            return None
-        jt = res.motion_plan_response.trajectory.joint_trajectory
-        if not jt.points:
-            return None
-        idx = [list(jt.joint_names).index(j) for j in JOINTS]
-        raw = [[pt.positions[i] for i in idx] for pt in jt.points]
-        return densify(raw)
-
-    def connect(self, startQ, goalQ):
-        """startQ -> goalQ çarpışmasız yol: önce düz eklem enterpolasyonu, olmazsa OMPL."""
-        straight = lerpPath(startQ, goalQ)
-        ok, _, _ = self.checkPath(straight)
-        if ok:
-            return straight
-        if not self.useOmpl:
-            return None
-        path = self.planJointSpace(startQ, goalQ)
-        if path is None:
-            return None
-        ok, _, _ = self.checkPath(path)
-        return path if ok else None
-
-    def getTargets(self):
-        cx, cy, _ = self.cube
+    def getTargetsFor(self, cubeXYZ):
+        cx, cy, _ = cubeXYZ
         if self.approach == 'front':
             norm = max(math.hypot(cx, cy), 1e-6)
             direction = (cx / norm, cy / norm, 0.0)
         else:
             direction = (0.0, 0.0, -1.0)
-        gap = self.size / 2.0 + self.stop
-        final = tuple(c - di * gap for c, di in zip(self.cube, direction))
+        effLen = self.gripperLen if self.gripperLen > 0.0 else 0.0
+        gap = self.size / 2.0 + self.stop + effLen
+        final = tuple(c - di * gap for c, di in zip(cubeXYZ, direction))
         pre = tuple(f - di * self.appLen for f, di in zip(final, direction))
         return pre, final
 
-    def planTrajectory(self):
-        """Çarpışmasız ilk adayı döndürür. Çarpışmalı adaylar elenir."""
-        pre, final = self.getTargets()
+    def planTrajectoryFor(self, cubeXYZ):
+        pre, final = self.getTargetsFor(cubeXYZ)
         homeDict = dict(zip(JOINTS, HOME_Q))
         topQuat = (1.0, 0.0, 0.0, 0.0)
-        # DÜZELTME: 'top' için de tek yönelimde kalma, diğer adaylar yedek olsun
-        candsToTry = [topQuat] + self.cands if self.approach == 'top' else self.cands
+        candsToTry = [topQuat] if self.approach == 'top' else self.cands
 
-        startQ = self.getJointList()
-        rejected = []          # (aday no, sebep, çarpışan çiftler)
-
-        for k, quat in enumerate(candsToTry):
+        for quat in candsToTry:
             sol = self.computeIk(pre, quat, homeDict)
             if sol is None:
                 continue
-            qPre = [sol[j] for j in JOINTS]
 
+            qPre = [sol[j] for j in JOINTS]
             res = self.computeCartesian(sol, final, quat)
             if (res is None or res.fraction < 0.99
                     or not res.solution.joint_trajectory.points):
@@ -396,25 +382,60 @@ class CubeApproach(Node):
             idx = [list(jt.joint_names).index(j) for j in JOINTS]
             path = [[pt.positions[i] for i in idx] for pt in jt.points]
 
+            toPre = lerpPath(self.getJointList(), qPre)
+
+            collisions = []
             ok, pairs = self.checkValidity(qPre)
             if not ok:
-                rejected.append((k, 'hazır poz', pairs))
-                continue
+                collisions.append(('hazır poz', pairs))
+
+            ok, pairs = self.checkValidity(path[-1])
+            if not ok:
+                collisions.append(('HEDEF poz (yolun son noktası)', pairs))
 
             ok, frac, pairs = self.checkPath(path)
             if not ok:
-                rejected.append((k, f'Cartesian yaklaşma yolu (%{frac * 100:.0f})', pairs))
-                continue
+                collisions.append((f'Cartesian yaklaşma yolu (%{frac * 100:.0f})', pairs))
 
-            toPre = self.connect(startQ, qPre)
-            if toPre is None:
-                rejected.append((k, 'hazır poza giderken çarpışmasız yol yok', []))
-                continue
+            ok, frac, pairs = self.checkPath(toPre)
+            if not ok:
+                collisions.append((f'hazır poza giderken (%{frac * 100:.0f})', pairs))
 
-            return {'found': True, 'qPre': qPre, 'toPre': toPre, 'path': path,
-                    'rejected': rejected}
+            return {'found': True,
+                    'hasCollision': len(collisions) > 0,
+                    'collisions': collisions,
+                    'qPre': qPre,
+                    'toPre': toPre,
+                    'path': path}
 
-        return {'found': False, 'rejected': rejected}
+        return {'found': False}
+
+    def pickCubeAndPlan(self, n):
+        if not self.random:
+            return self.fixedCube, self.planTrajectoryFor(self.fixedCube)
+
+        wantUnreachable = random.random() < self.unreachableProb
+        fallbackCube = None
+        fallbackRes = {'found': False}
+
+        for _ in range(self.maxSampleTries):
+            if not rclpy.ok():
+                break
+            cand = self.randomCube()
+            res = self.planTrajectoryFor(cand)
+            if fallbackCube is None:
+                fallbackCube, fallbackRes = cand, res
+
+            if wantUnreachable and not res['found']:
+                self.get_logger().info(
+                    f'#{n} Bilerek IK çözümü olmayan nokta seçildi: '
+                    f'({cand[0]:+.3f}, {cand[1]:+.3f}, {cand[2]:+.3f})')
+                return cand, res
+
+            if not wantUnreachable and res['found']:
+                return cand, res
+
+        return fallbackCube, fallbackRes
 
     def reportCollision(self, n, where, pairs):
         x, y, z = self.cube
@@ -423,14 +444,29 @@ class CubeApproach(Node):
         for pr in pairs:
             self.get_logger().error(f'      {pr}')
 
-    def returnHome(self, n, retPath, retPre):
-        # retPath ve retPre, gidişte doğrulanmış yolların tersidir -> çarpışmasız
+    def returnHome(self, n, retPath):
+        retOk, frac, pairs = self.checkPath(retPath)
+        if not retOk:
+            self.get_logger().warn(
+                f'#{n} Geri çekilme yolunda çarpışma (%{frac * 100:.0f}): {pairs}')
         self.playDuration(retPath, self.moveDur)
-        self.playDuration(retPre, self.moveDur)
+
+        toHome = lerpPath(self.getJointList(), HOME_Q)
+        homeOk, frac, pairs = self.checkPath(toHome)
+        homeValid, homePairs = self.checkValidity(HOME_Q)
+        if not homeOk:
+            self.get_logger().warn(
+                f'#{n} Home yolunda çarpışma (%{frac * 100:.0f}): {pairs}')
+        if not homeValid:
+            self.get_logger().warn(f'#{n} Home pozunda çarpışma: {homePairs}')
+        self.playDuration(toHome, self.moveDur)
         self.get_logger().info(f'#{n} Home pozisyonuna dönüldü.')
 
     def runCycle(self, n):
-        self.cube = self.randomCube() if self.random else self.fixedCube
+        cubeXYZ, res = self.pickCubeAndPlan(n)
+        if cubeXYZ is None:
+            return False
+        self.cube = cubeXYZ
         x, y, z = self.cube
         if not self.addCube(self.cube):
             self.get_logger().error(f'#{n} Küp sahneye eklenemedi.')
@@ -446,28 +482,24 @@ class CubeApproach(Node):
             self.spinFor(self.pause)
             return False
 
-        res = self.planTrajectory()
         if not res['found']:
-            if res['rejected']:
-                for k, where, pairs in res['rejected']:
-                    self.reportCollision(n, f'aday {k}: {where}', pairs)
-                self.get_logger().warn(
-                    f'#{n} Çarpışmasız çözüm yok, hareket oynatılmıyor: '
-                    f'küp ({x:+.3f}, {y:+.3f}, {z:+.3f}) [{self.frame}]')
-            else:
-                self.get_logger().warn(
-                    f'#{n} Erişilemez (IK çözümü yok / yol bulunamadı): '
-                    f'küp ({x:+.3f}, {y:+.3f}, {z:+.3f}) [{self.frame}]')
+            self.get_logger().warn(
+                f'#{n} Erişilemez (IK çözümü yok / yol bulunamadı): '
+                f'küp ({x:+.3f}, {y:+.3f}, {z:+.3f}) [{self.frame}]')
             self.spinFor(self.hold)
             self.spinFor(self.pause)
             return False
 
-        if res['rejected']:
+        if res['hasCollision']:
+            for where, pairs in res['collisions']:
+                self.reportCollision(n, where, pairs)
+            self.get_logger().warn(
+                f'#{n} ÇARPIŞMA var ama hareket yine de gösteriliyor: '
+                f'küp ({x:+.3f}, {y:+.3f}, {z:+.3f}) [{self.frame}]')
+        else:
             self.get_logger().info(
-                f'#{n} {len(res["rejected"])} çarpışmalı aday elendi.')
-        self.get_logger().info(
-            f'#{n} Çarpışma yok, gidiliyor: '
-            f'küp ({x:+.3f}, {y:+.3f}, {z:+.3f}) [{self.frame}]')
+                f'#{n} Çarpışma yok, gidiliyor: '
+                f'küp ({x:+.3f}, {y:+.3f}, {z:+.3f}) [{self.frame}]')
 
         self.playDuration(res['toPre'], self.moveDur)
         self.spinFor(0.3)
@@ -475,10 +507,14 @@ class CubeApproach(Node):
         self.playDuration(res['path'], self.moveDur)
         self.get_logger().info(f'#{n} Hedefe varıldı.')
 
+        endOk, endPairs = self.checkValidity(self.getJointList())
+        if not endOk:
+            self.reportCollision(n, 'hedef sonunda', endPairs)
+
         self.spinFor(self.hold)
-        self.returnHome(n, list(reversed(res['path'])), list(reversed(res['toPre'])))
+        self.returnHome(n, list(reversed(res['path'])))
         self.spinFor(self.pause)
-        return True
+        return not res['hasCollision'] and endOk
 
     def runLoop(self):
         for cli, name in ((self.ikCli, '/compute_ik'),
@@ -489,6 +525,8 @@ class CubeApproach(Node):
                 self.get_logger().error(f'{name} yok. demo.launch.py çalışıyor mu?')
                 return
         self.spinFor(1.0)
+        if not self.attachGripper():
+            return
 
         n = 0
         while rclpy.ok():
