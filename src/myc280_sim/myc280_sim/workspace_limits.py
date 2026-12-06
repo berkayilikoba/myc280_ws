@@ -410,12 +410,28 @@ if __name__ == '__main__':
 
 
 """
+cd ~/myc280_ws
+source /opt/ros/humble/setup.bash
+source ~/myc280_ws/install/setup.bash
+ros2 launch myc280_moveit_config demo.launch.py
+
+
+cd ~/myc280_ws
+source /opt/ros/humble/setup.bash
+source ~/myc280_ws/install/setup.bash
+ros2 run myc280_sim workspace_limits --ros-args \
+  -p approach_mode:=both \
+  -p check_descent:=true \
+  -p descent_dist:=0.08 \
+  -p descent_dir:=auto \
+  -p min_descent_fraction:=0.90 \
+  -p avoid_collisions:=true \
+  -p show_unreachable:=false
+
+
 Mor: Hem üstten hem de yandan yaklaşımla ters kinematik (IK) çözümü bulunan noktalar.
-
 Yeşil: Yalnızca üstten yaklaşımla çözüm bulunan noktalar.
-
 Sarı: Yalnızca yandan yaklaşımla çözüm bulunan noktalar.
-
 Kırmızı: Hiç IK çözümü bulunamayan veya check_descent:=true iken düz iniş/yaklaşma yolu başarısız olan noktalar.
 
 """

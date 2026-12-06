@@ -1,9 +1,3 @@
-#!/usr/bin/env python3
-"""Rastgele konum -> çarpışma testi -> çarpışma varsa hata yaz, yoksa RViz'de git.
-
-fake:=true  (varsayılan): düğüm /joint_states yayınlar (kontrolcü gerekmez).
-fake:=false: /arm_group_controller/joint_trajectory'ye komut gönderir.
-"""
 import random
 import time
 
@@ -180,3 +174,18 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+
+"""
+cd ~/myc280_ws
+source /opt/ros/humble/setup.bash
+source ~/myc280_ws/install/setup.bash
+ros2 launch myc280_moveit_config demo.launch.py
+
+
+cd ~/myc280_ws
+source /opt/ros/humble/setup.bash
+source ~/myc280_ws/install/setup.bash
+ros2 run myc280_sim random_collision_test
+
+"""

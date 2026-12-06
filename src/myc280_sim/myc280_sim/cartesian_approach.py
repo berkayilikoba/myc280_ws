@@ -1745,3 +1745,19 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+
+
+"""
+cd ~/myc280_ws
+source /opt/ros/humble/setup.bash
+source ~/myc280_ws/install/setup.bash
+ros2 launch myc280_moveit_config demo.launch.py
+
+
+cd ~/myc280_ws
+source /opt/ros/humble/setup.bash
+source ~/myc280_ws/install/setup.bash
+ros2 run myc280_sim cartesian_approach --ros-args -p publish_joint_states:=false
+
+"""

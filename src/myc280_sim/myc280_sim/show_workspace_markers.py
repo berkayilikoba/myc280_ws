@@ -75,3 +75,18 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+
+
+
+
+
+
+
+"""
+cd ~/myc280_ws
+source /opt/ros/humble/setup.bash
+source ~/myc280_ws/install/setup.bash
+python3 src/myc280_sim/myc280_sim/show_workspace_markers.py ~/myc280_ws/workspace_ikisi.json
+"""
+

@@ -2306,3 +2306,26 @@ def main(args=None):
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+
+"""
+
+cd ~/myc280_ws
+source /opt/ros/humble/setup.bash
+source ~/myc280_ws/install/setup.bash
+ros2 launch myc280_moveit_config demo.launch.py
+
+
+cd ~/myc280_ws
+source /opt/ros/humble/setup.bash
+source ~/myc280_ws/install/setup.bash
+ros2 run myc280_sim tcp_approach_gui --ros-args \
+  -p base_frame:=joint1 \
+  -p ee_link:=tool \
+  -p grasp_mode:=auto \
+  -p approach_len:=0.08 \
+  -p save_mode:=both
+
+
+"""

@@ -22,17 +22,12 @@ setup(
     description='myCobot 280 simulation and collision test nodes',
     license='MIT',
     entry_points={
-    'console_scripts': [
-        'random_collision_test = myc280_sim.random_collision_test:main',
-        'cube_approach = myc280_sim.cube_approach:main',
-        'cube_approachv2 = myc280_sim.cube_approachv2:main',
-        'cav3 = myc280_sim.cav3:main',
-        'cartesian_approach = myc280_sim.cartesian_approach:main',
-        'simulation = myc280_sim.simulation:main',
-        'sim2 = myc280_sim.sim2:main',
-        'sim3 = myc280_sim.sim3:main',
-        'erisim_alani = myc280_sim.erisim_alani:main',
-        
-    ],
-},
+        'console_scripts': [
+            'cartesian_approach = myc280_sim.cartesian_approach:main',
+            'random_collision_test = myc280_sim.random_collision_test:main',
+            'show_workspace_markers = myc280_sim.show_workspace_markers:main',
+            'tcp_approach_gui = myc280_sim.tcp_approach_gui:main',
+            'workspace_limits = myc280_sim.workspace_limits:main',
+        ],
+    },
 )
