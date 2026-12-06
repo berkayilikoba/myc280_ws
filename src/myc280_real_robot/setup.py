@@ -26,6 +26,7 @@ setup(
     entry_points={
         'console_scripts': [
             'cube_approach_real = myc280_real_robot.cube_approach_real:main',
+            'test1_random_move = myc280_real_robot.test1_random_move:main',
         ],
     },
 )
