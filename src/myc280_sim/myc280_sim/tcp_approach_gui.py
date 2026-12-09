@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
+"""
+Eklem kontrolü, TCP poz kaydetme/yükleme, çarpışma kontrolü ve yaklaşımlı hedef hareketi sunan Tkinter arayüzü ve ROS 2 kontrol düğümü.
+"""
+
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 import json
 import math
 import os
@@ -98,12 +105,10 @@ def waitFuture(fut, timeout, abort=None):
 
 
 def wrapNear(value, ref):
-    """value'yu 2*pi'nin katlariyla ref'e en yakin esdeger aciya tasir."""
     return value + 2.0 * math.pi * round((ref - value) / (2.0 * math.pi))
 
 
 def quatToRpyDeg(x, y, z, w):
-    """Quaternion -> (roll, pitch, yaw) derece, ZYX (sabit eksen XYZ) konvansiyonu."""
     roll = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
     sinp = 2.0 * (w * y - z * x)
     if abs(sinp) >= 1.0:
@@ -156,7 +161,6 @@ def normV(v):
 
 
 def perpBasis(d):
-    """d'ye dik iki birim vektor (deterministik)."""
     ref = (1.0, 0.0, 0.0) if abs(d[0]) < 0.9 else (0.0, 1.0, 0.0)
     u1 = normV(crossV(d, ref))
     u2 = crossV(d, u1)
@@ -164,7 +168,6 @@ def perpBasis(d):
 
 
 def tiltDir(d, tiltDeg, azDeg):
-    """d yonunu tiltDeg kadar, azDeg yonunde saptirir."""
     u1, u2 = perpBasis(d)
     t = math.radians(tiltDeg)
     a = math.radians(azDeg)
@@ -196,7 +199,6 @@ def quatFromAxisAngle(axis, angle):
 
 
 def quatAlign(a, d):
-    """Birim a vektorunu birim d vektorune ceviren en kisa yay quaternion'u."""
     dot = dotV(a, d)
     if dot > 1.0 - 1e-9:
         return (0.0, 0.0, 0.0, 1.0)
@@ -230,7 +232,6 @@ def axisIndex(vec):
 
 
 def rotateVec(v, q):
-    """v vektorunu (x, y, z, w) quaternion'u ile dondurur."""
     x, y, z, w = q
     n = math.sqrt(x * x + y * y + z * z + w * w)
     if n > 0.0:
@@ -242,7 +243,6 @@ def rotateVec(v, q):
 
 
 def smootherInv(u):
-    """6t^5-15t^4+10t^3 = u denklemini t icin cozer (zaman ayari)."""
     u = min(1.0, max(0.0, u))
     lo, hi = 0.0, 1.0
     for _ in range(50):
@@ -255,7 +255,6 @@ def smootherInv(u):
 
 
 def buildTimedTrajectory(jointNames, pts, duration):
-    """Joint noktalarindan, yumusak baslayip biten zamanli JointTrajectory uretir."""
     kept = [list(pts[0])]
     for q in pts[1:-1]:
         if max(abs(a - b) for a, b in zip(q, kept[-1])) > 1e-9:
@@ -319,7 +318,6 @@ def hasV2Fields(data):
 
 
 def parseTcpPose(data):
-    """Yeni format dosyadan tcp_pose okur. Bozuksa KeyError/TypeError/ValueError firlatir."""
     tp = data["tcp_pose"]
     out = {
         "frame": str(tp["frame"]),
@@ -800,7 +798,6 @@ class ArmController(Node):
         return True
 
     def _runAction(self, client, goal, label, resultTimeout):
-        """Action goal'unu gonderip sonucu bekler (worker thread). Sonuc | None."""
         abort = lambda: self._closing
         sendFut = client.send_goal_async(goal)
         if not waitFuture(sendFut, 10.0, abort):
@@ -912,7 +909,6 @@ class ArmController(Node):
         return os.path.expanduser(self.get_parameter("pose_file").value)
 
     def _tcpOffset(self):
-        """ee_link frame'indeki TCP ofseti (x, y, z). Gecersizse ValueError."""
         raw = self.get_parameter("tcp_offset").value
         try:
             off = tuple(float(v) for v in raw)
@@ -923,7 +919,6 @@ class ArmController(Node):
         return off
 
     def _eePosition(self, pose):
-        """TCP pozundan ee_link konumunu (p_ee = p_tcp - R*o) dondurur."""
         off = self._tcpOffset()
         p, o = pose["position"], pose["orientation"]
         if not any(c != 0.0 for c in off):
@@ -932,7 +927,6 @@ class ArmController(Node):
         return {"x": p["x"] - d[0], "y": p["y"] - d[1], "z": p["z"] - d[2]}
 
     def _objectDims(self):
-        """Nesne boyutlari (tool frame eksenlerinde x, y, z). Verilmediyse kup."""
         raw = self.get_parameter("object_dims").value
         try:
             dims = [float(v) for v in raw]
@@ -944,7 +938,6 @@ class ArmController(Node):
         return (size, size, size)
 
     def _callService(self, cli, srvName, req, label):
-        """Worker thread'inde calisir; GUI thread'inde veya spin icinde CAGRILMAZ."""
         if not cli.service_is_ready() and not cli.wait_for_service(timeout_sec=1.5):
             return None, f"{label} bulunamadi ({srvName}). move_group calisiyor mu?"
         fut = cli.call_async(req)
@@ -962,7 +955,6 @@ class ArmController(Node):
         return res, None
 
     def _checkJoints(self, joints, ref):
-        """Eksik/sonlu/limit kontrolu + continuous sarmalama. (isimler, degerler, hata)."""
         missing = [n for n in self.jointNames if n not in joints]
         if missing:
             return None, None, f"joint_state eksik: {missing}."
@@ -985,8 +977,6 @@ class ArmController(Node):
         return names, vals, None
 
     def computeFk(self, joints, ref=None):
-        """Joint vektorunu /compute_fk'dan gecirir. (pose, hata) dondurur.
-        pose = {"position", "orientation", "rpy_deg"} (yuvarlanmamis), TCP ofsetli."""
         base = self.get_parameter("base_frame").value
         ee = self.get_parameter("ee_link").value
         if ref is None:
@@ -1041,7 +1031,6 @@ class ArmController(Node):
         }, None
 
     def _solveIk(self, pose, seed, avoidCollisions, timeout=None):
-        """/compute_ik cagrisi. (cozum dict | None, mesaj, servis_hatasi_mi)."""
         try:
             pe = self._eePosition(pose)
         except ValueError as exc:
@@ -1077,7 +1066,6 @@ class ArmController(Node):
         return {n: sol[n] for n in self.jointNames}, None, False
 
     def checkValidity(self, joints):
-        """/check_state_validity: (gecerli_mi, temas_ciftleri, hata). Robotu hareket ettirmez."""
         req = GetStateValidity.Request()
         req.group_name = ""
         req.robot_state.joint_state.name = list(self.jointNames)
@@ -1091,7 +1079,6 @@ class ArmController(Node):
         return bool(res.valid), pairs, None
 
     def _verifyIk(self, pose, seed):
-        """Kaydedilen pozu /compute_ik ile cozer, FK'sini karsilastirir. (ok, metin)."""
         tol = float(self.get_parameter("ik_pos_tolerance").value)
         sol, msg, _svcFail = self._solveIk(pose, seed, False)
         if sol is None:
@@ -1131,7 +1118,6 @@ class ArmController(Node):
         return auto
 
     def _allowCubeContact(self, links):
-        """Kup ile verilen linkler arasindaki carpismayi ACM'de izinli yapar."""
         req = GetPlanningScene.Request()
         req.components.components = PlanningSceneComponents.ALLOWED_COLLISION_MATRIX
         res, err = self._callService(
@@ -1168,7 +1154,6 @@ class ArmController(Node):
         return self._applyScene(scene)
 
     def spawnCube(self, tcp):
-        """TCP'nin onune, uca paralel nesne ekler ve temas izni verir. (ok, metin)."""
         try:
             aLocal = axisVector(str(self.get_parameter("tool_axis").value))
             dims = self._objectDims()
@@ -1214,7 +1199,6 @@ class ArmController(Node):
         )
 
     def computeCartesian(self, startQ, tcp):
-        """startQ'dan tcp pozuna dogrusal (Cartesian) yol. (nokta listesi | None, hata)."""
         try:
             pe = self._eePosition(tcp)
         except ValueError as exc:
@@ -1272,7 +1256,6 @@ class ArmController(Node):
         return pts, None
 
     def _quickIk(self, pose, seeds, timeout):
-        """Carpismasiz IK taramasi (tohum listesi). (cozum | None, seed_etiketi, hata)."""
         for label, seed in seeds:
             if self._stopRequested or self._closing:
                 return None, None, "Durduruldu."
@@ -1284,7 +1267,6 @@ class ArmController(Node):
         return None, None, None
 
     def _approachSeeds(self, target, curJoints, fileJoints):
-        """Yaklasma IK'si icin deterministik tohum listesi (rastgelelik yok)."""
         seeds = [("hedef cozumu", target), ("mevcut durus", curJoints)]
         if fileJoints is not None:
             seeds.append(("dosyadaki joint'ler", fileJoints))
@@ -1304,7 +1286,6 @@ class ArmController(Node):
         return out
 
     def _validTarget(self, sol, cur, tag, quiet=False):
-        """IK cozumunu limit + carpisma acisindan dogrular. (hedef dict | None, hata)."""
         say = self._dbg if quiet else self.postStatus
         names, vals, err = self._checkJoints(sol, cur)
         if err:
@@ -1325,8 +1306,6 @@ class ArmController(Node):
         return target, None
 
     def _graspCandidates(self, tcp, dims, mode):
-        """Nesnenin yuzlerinden (ust/yan) ve egimlerinden aday yaklasma acilari uretir.
-        Her aday: tool ekseni d (base'de, tool'dan nesneye dogru), yuz merkezinde TCP pozu, on skor."""
         aLocal = axisVector(str(self.get_parameter("tool_axis").value))
         idx = axisIndex(aLocal)
         qT = quatTuple(tcp["orientation"])
@@ -1408,7 +1387,6 @@ class ArmController(Node):
         return out
 
     def _postScore(self, target, curJoints):
-        """Cozulen adaylar icin eklem uzayi puani: mevcut duruse yakinlik, tekillik ve limit uzakligi."""
         score = -0.5 * max(abs(target[n] - curJoints[n]) for n in self.jointNames) / math.pi
         for n, v in target.items():
             if n.startswith(SINGULAR_PREFIXES) and abs(v) < SINGULAR_SOFT_RAD:
@@ -1423,7 +1401,6 @@ class ArmController(Node):
         self, cand, seeds, cur, curJoints, fileJoints, distances,
         ikTimeout, preTimeout, tag, verbose,
     ):
-        """Bir aday acinin hedef IK'si + kademeli yaklasma + Cartesian yolunu dener. (sonuc, hata)."""
         log = self.postStatus if verbose else self._dbg
         tcpC = cand["tcp"]
         res = {
@@ -1491,7 +1468,6 @@ class ArmController(Node):
         return res, None
 
     def _backupExisting(self, path, newIsLegacy):
-        """Eski/bozuk dosyayi (veya yeni dosyanin uzerine eski format yazilirken) yedekler."""
         if not os.path.isfile(path):
             return None, None
         data, _err = readJson(path)
@@ -1511,7 +1487,6 @@ class ArmController(Node):
         return bak, None
 
     def savePose(self):
-        """(ok, warn, mesaj, tcp_pose|None). Worker thread'inde calisir."""
         mode = str(self.get_parameter("save_mode").value).strip().lower()
         if mode not in SAVE_MODES:
             return False, True, f"Kaydedilemedi: gecersiz save_mode '{mode}' {SAVE_MODES}.", None
@@ -1585,7 +1560,6 @@ class ArmController(Node):
         return True, warn, msg, tcp
 
     def _readTarget(self):
-        """Dosyadan hedef TCP pozu. (tcp, dosya_jointleri|None, not, hata). Robot hareket etmez."""
         path = self._posePath()
         if not os.path.isfile(path):
             return None, None, None, f"UYARI: poz dosyasi yok: {path}"
@@ -1619,14 +1593,12 @@ class ArmController(Node):
         ), None
 
     def showCoords(self):
-        """Dosyadan koordinat okur; robotu hareket ettirmez. (ok, warn, mesaj, tcp|None)."""
         tcp, _joints, note, err = self._readTarget()
         if err:
             return False, True, err, None
         return True, False, f"{note}: {fmtXyz(tcp)}", tcp
 
     def gotoCoords(self):
-        """Dosyadaki koordinata uygun ust/yan yaklasma acisiyla gider. (ok, warn, mesaj, tcp|None)."""
         with self._lock:
             if self._busy:
                 return False, True, "Mesgul: onceki hareket bitmedi.", None
@@ -2306,7 +2278,6 @@ def main(args=None):
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
 
 
 """

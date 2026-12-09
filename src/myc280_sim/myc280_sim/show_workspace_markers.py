@@ -1,3 +1,7 @@
+"""
+JSON dosyasındaki çalışma alanı noktalarını okuyup RViz üzerinde mor küre işaretçileri olarak yayınlayan ROS 2 düğümü.
+"""
+
 #!/usr/bin/env python3
 
 import json
@@ -75,9 +79,6 @@ def main():
 
 if __name__ == '__main__':
     main()
-
-
-
 
 
 

@@ -1,4 +1,14 @@
 #!/usr/bin/env python3
+"""
+Robotun önündeki 90 derecelik sektörde (base eksenine göre +/-45 derece) çalışma hacmindeki
+noktaların üst ve yan yaklaşımla erişilebilirliğini tarayıp RViz işaretçileri ve JSON çıktıları üreten ROS 2 düğümü.
+
+Yaklaşım yönleri:
+  - top  : alet Z ekseni dümdüz aşağı bakar (alet düzlemi yere paralel). Yaw, noktanın radyal yönüne göre
+           +/- yaw_range_deg aralığında taranır.
+  - side : alet Z ekseni (yaklaşma ekseni) yatay ve noktaya radyal yönde (base -> nokta doğrultusu) gelir.
+           Yaw yine radyal yöne göre +/- yaw_range_deg aralığında taranır.
+"""
 
 import json
 import math
@@ -15,6 +25,10 @@ from sensor_msgs.msg import JointState
 from moveit_msgs.srv import GetPositionIK, GetCartesianPath
 from moveit_msgs.msg import PositionIKRequest, RobotState
 from visualization_msgs.msg import Marker, MarkerArray
+
+
+# JSON dosyalarının kaydedileceği varsayılan dizin
+DEFAULT_MAPS_DIR = os.path.expanduser('~/myc280_ws/src/myc280_sim/myc280_sim/workspace_maps')
 
 
 def makeAxisValues(minVal, maxVal, stepVal):
@@ -50,6 +64,21 @@ def pointKey(x, y, z, ndigits=4):
     return (round(x, ndigits), round(y, ndigits), round(z, ndigits))
 
 
+def inFrontSector(x, y, halfAngleRad, maxRadius):
+    """Nokta, +x ekseni etrafındaki (+/- halfAngleRad) sektörde ve maxRadius içinde mi?"""
+    r = math.hypot(x, y)
+    if r > maxRadius + 1e-9:
+        return False
+    if r < 1e-9:
+        return True
+    return abs(math.atan2(y, x)) <= halfAngleRad + 1e-9
+
+
+def isNearBase(x, y, z):
+    """Robot gövdesine/taban kolonuna çok yakın noktalar atlanır."""
+    return math.hypot(x, y) < 0.04 and z < 0.12
+
+
 class WorkspaceMap(Node):
     def __init__(self):
         super().__init__('workspace_map')
@@ -61,16 +90,30 @@ class WorkspaceMap(Node):
             'joint2_to_joint1', 'joint4_to_joint3', 'joint5_to_joint4',
             'joint6_to_joint5', 'joint3_to_joint2', 'joint6output_to_joint6'])
         self.declare_parameter('joint_limit', 2.8)
-        self.declare_parameter('x_range', [-0.35, 0.35])
+
+        # Tarama kutusu (base_frame'e göre). Asıl sınırlama aşağıdaki ön sektör filtresiyle yapılır.
+        self.declare_parameter('x_range', [0.0, 0.35])
         self.declare_parameter('y_range', [-0.35, 0.35])
-        self.declare_parameter('z_range', [-0.10, 0.40])
+        # Alt sınır yere daha yakın olacak şekilde düşürüldü. Yerin base_frame'e göre z değerine göre ayarla.
+        self.declare_parameter('z_range', [-0.20, 0.40])
+        # Robotun önündeki sektör: +x ekseninin iki yanına bu kadar derece (45 -> toplam 90 derece)
+        self.declare_parameter('sector_half_angle_deg', 45.0)
+        # Taban eksenine olan en büyük yatay uzaklık (m)
+        self.declare_parameter('max_radius', 0.35)
         self.declare_parameter('filter_z', False)
-        self.declare_parameter('coarse_step', 0.06)
-        self.declare_parameter('fine_step', 0.03)
-        self.declare_parameter('refine_radius', 0.06)
+
+        # Daha sık ızgara (seyrek 5 cm, detay 2.5 cm; detay adımı seyrek adımın tam yarısı)
+        self.declare_parameter('coarse_step', 0.05)
+        self.declare_parameter('fine_step', 0.025)
+        self.declare_parameter('refine_radius', 0.05)
+
         self.declare_parameter('n_seeds', 6)
-        self.declare_parameter('yaw_count', 8)
+        # Yaw artık radyal yöne göre küçük bir aralıkta taranır: yaw_count adet, +/- yaw_range_deg arasında
+        self.declare_parameter('yaw_count', 5)
+        self.declare_parameter('yaw_range_deg', 20.0)
         self.declare_parameter('ik_timeout_ms', 150)
+        # Bir yaklaşımda çözüm bulunamazsa (veya iniş yolu başarısızsa) tüm yaw/seed turunu kaç kez daha deneyeceği
+        self.declare_parameter('ik_retry_rounds', 1)
         self.declare_parameter('sol_tol', 0.05)
         self.declare_parameter('approach_mode', 'both')
         self.declare_parameter('count_solutions', True)
@@ -81,8 +124,8 @@ class WorkspaceMap(Node):
         self.declare_parameter('min_descent_fraction', 0.90)
         self.declare_parameter('show_unreachable', True)
         self.declare_parameter('marker_size', 0.012)
-        self.declare_parameter('output_dir', os.path.expanduser('~/myc280_ws'))
-        self.declare_parameter('output_json', os.path.expanduser('~/myc280_ws/workspace_map.json'))
+        self.declare_parameter('output_dir', DEFAULT_MAPS_DIR)
+        self.declare_parameter('output_json', os.path.join(DEFAULT_MAPS_DIR, 'workspace_map.json'))
 
         self.groupName = self.get_parameter('group_name').value
         self.baseFrame = self.get_parameter('base_frame').value
@@ -111,7 +154,23 @@ class WorkspaceMap(Node):
         rs.joint_state = js
         return rs
 
+    def buildYawList(self, x, y):
+        """
+        Yaw değerleri noktanın radyal yönüne (base -> nokta) göre +/- yaw_range_deg aralığında üretilir.
+        Radyal yön (offset = 0) en başa alınır, sonra küçük sapmalar gelir.
+        """
+        count = max(1, int(self.get_parameter('yaw_count').value))
+        rangeRad = math.radians(float(self.get_parameter('yaw_range_deg').value))
+        radial = math.atan2(y, x)
+        if count == 1:
+            return [radial]
+        offsets = [-rangeRad + 2.0 * rangeRad * k / (count - 1) for k in range(count)]
+        offsets.sort(key=abs)
+        return [radial + off for off in offsets]
+
     def buildTopPose(self, x, y, z, yaw):
+        # Alet Z ekseni dümdüz aşağı (-Z dünya), alet X ekseni yaw yönünde.
+        # Alet düzlemi yere paraleldir: eğim (pitch/roll) yoktur.
         p = Pose()
         p.position.x, p.position.y, p.position.z = x, y, z
         p.orientation.x = math.cos(yaw / 2.0)
@@ -121,6 +180,8 @@ class WorkspaceMap(Node):
         return p
 
     def buildSidePose(self, x, y, z, yaw):
+        # Alet Z ekseni (yaklaşma ekseni) yatayda yaw yönüne bakar. yaw radyal yöne yakın olduğu için
+        # alet noktaya base'den dışarı doğru, yüzeye dik gelir.
         qYaw = (0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0))
         qPitch = (0.0, math.sin(math.pi / 4.0), 0.0, math.cos(math.pi / 4.0))
         qx, qy, qz, qw = quatMultiply(qYaw, qPitch)
@@ -156,12 +217,18 @@ class WorkspaceMap(Node):
         dist = self.get_parameter('descent_dist').value
         dDir = self.get_parameter('descent_dir').value
         minFrac = self.get_parameter('min_descent_fraction').value
+        # Başlangıç durumu tutuş noktasıdır; yaklaşma yolunun tersine (geri çekilme) kartezyen yol denenir.
+        # Üstten: yukarı, yandan: yaklaşma ekseninin tersi.
         if dDir == 'auto':
-            dDir = 'down' if mode == 'top' else 'backward'
+            dDir = 'up' if mode == 'top' else 'backward'
 
         target = Pose()
         target.orientation = pose.orientation
-        if dDir == 'down':
+        if dDir == 'up':
+            target.position.x = pose.position.x
+            target.position.y = pose.position.y
+            target.position.z = pose.position.z + dist
+        elif dDir == 'down':
             target.position.x = pose.position.x
             target.position.y = pose.position.y
             target.position.z = pose.position.z - dist
@@ -197,30 +264,35 @@ class WorkspaceMap(Node):
 
     def evalApproach(self, x, y, z, mode):
         nSeeds = int(self.get_parameter('n_seeds').value)
-        yawCount = int(self.get_parameter('yaw_count').value)
         countSol = self.get_parameter('count_solutions').value
         checkDesc = self.get_parameter('check_descent').value
         tol = self.get_parameter('sol_tol').value
+        retryRounds = max(0, int(self.get_parameter('ik_retry_rounds').value))
+        yaws = self.buildYawList(x, y)
 
         positions = []
         descOk = not checkDesc
-        for k in range(yawCount):
-            yaw = 2.0 * math.pi * k / yawCount
-            pose = self.buildTopPose(x, y, z, yaw) if mode == 'top' else self.buildSidePose(x, y, z, yaw)
-            for _ in range(nSeeds):
-                sol = self.solveIkPose(pose, self.buildSeedState())
-                if sol is None:
-                    continue
-                pos = list(sol.joint_state.position)
-                if not self.isDistinctJointState(pos, positions, tol):
-                    continue
-                positions.append(pos)
-                if checkDesc and not descOk:
-                    descOk = self.checkDescentPath(pose, sol, mode, yaw)
-                if not countSol and len(positions) >= 2:
-                    break
-            if not countSol and len(positions) >= 2 and (not checkDesc or descOk):
+        # IK rastgele seed ile çalıştığı için çözüm kaçabilir; çözüm yoksa
+        # (veya iniş yolu doğrulanamadıysa) tüm tur ek denemelerle tekrarlanır.
+        for _round in range(1 + retryRounds):
+            if positions and descOk:
                 break
+            for yaw in yaws:
+                pose = self.buildTopPose(x, y, z, yaw) if mode == 'top' else self.buildSidePose(x, y, z, yaw)
+                for _ in range(nSeeds):
+                    sol = self.solveIkPose(pose, self.buildSeedState())
+                    if sol is None:
+                        continue
+                    pos = list(sol.joint_state.position)
+                    if not self.isDistinctJointState(pos, positions, tol):
+                        continue
+                    positions.append(pos)
+                    if checkDesc and not descOk:
+                        descOk = self.checkDescentPath(pose, sol, mode, yaw)
+                    if not countSol and len(positions) >= 2:
+                        break
+                if not countSol and len(positions) >= 2 and (not checkDesc or descOk):
+                    break
         return len(positions), descOk
 
     def classifyPoint(self, n, descOk, checkDesc, usedModes):
@@ -240,13 +312,14 @@ class WorkspaceMap(Node):
         totalSol = 0
         anyDescOk = False
         usedModes = []
+        # Her nokta için önce üstten ('top'), sonra yandan ('side') denenir.
+        # check_descent açıksa iniş yolu başarısız olan yaklaşım geçerli sayılmaz.
         for m in modes:
             n, dOk = self.evalApproach(x, y, z, m)
-            if n > 0:
+            if n > 0 and (not checkDesc or dOk):
                 usedModes.append(m)
                 totalSol += n
-                if dOk:
-                    anyDescOk = True
+                anyDescOk = True
 
         status, color = self.classifyPoint(totalSol, anyDescOk, checkDesc, usedModes)
         modeTag = '+'.join(usedModes) if usedModes else 'none'
@@ -263,7 +336,7 @@ class WorkspaceMap(Node):
             'a': color.a,
         }
 
-    def collectFineCandidates(self, reachableCenters, xr, yr, zr, fineStep, radius):
+    def collectFineCandidates(self, reachableCenters, xr, yr, zr, fineStep, radius, halfAngle, maxRadius):
         xs = makeAxisValues(xr[0], xr[1], fineStep)
         ys = makeAxisValues(yr[0], yr[1], fineStep)
         zs = makeAxisValues(zr[0], zr[1], fineStep)
@@ -272,7 +345,11 @@ class WorkspaceMap(Node):
         candidates = []
         for x in xs:
             for y in ys:
+                if not inFrontSector(x, y, halfAngle, maxRadius):
+                    continue
                 for z in zs:
+                    if isNearBase(x, y, z):
+                        continue
                     for cx, cy, cz in reachableCenters:
                         dx, dy, dz = x - cx, y - cy, z - cz
                         if dx * dx + dy * dy + dz * dz <= r2:
@@ -317,19 +394,29 @@ class WorkspaceMap(Node):
         fineStep = float(self.get_parameter('fine_step').value)
         radius = float(self.get_parameter('refine_radius').value)
         showBad = self.get_parameter('show_unreachable').value
-        outDir = self.get_parameter('output_dir').value
-        outJson = self.get_parameter('output_json').value
+        # "~" ile verilen yolları da çözebilmek için expanduser uygulanıyor
+        outDir = os.path.expanduser(str(self.get_parameter('output_dir').value))
+        outJson = os.path.expanduser(str(self.get_parameter('output_json').value))
         markerSize = float(self.get_parameter('marker_size').value)
+        halfAngleDeg = float(self.get_parameter('sector_half_angle_deg').value)
+        halfAngle = math.radians(halfAngleDeg)
+        maxRadius = float(self.get_parameter('max_radius').value)
 
         xs = makeAxisValues(xr[0], xr[1], coarseStep)
         ys = makeAxisValues(yr[0], yr[1], coarseStep)
         zs = makeAxisValues(zr[0], zr[1], coarseStep)
 
+        self.get_logger().info(
+            f'tarama bolgesi: on taraf +/-{halfAngleDeg:.0f} derece, max yaricap {maxRadius} m, '
+            f'z {zr[0]}..{zr[1]} m')
+
         coarsePoints = []
         for x in xs:
             for y in ys:
+                if not inFrontSector(x, y, halfAngle, maxRadius):
+                    continue
                 for z in zs:
-                    if math.hypot(x, y) < 0.04 and z < 0.12:
+                    if isNearBase(x, y, z):
                         continue
                     coarsePoints.append((x, y, z))
 
@@ -349,7 +436,8 @@ class WorkspaceMap(Node):
                 self.publishWorkspaceMarkers(pts, cols)
                 self.get_logger().info(f'seyrek ilerleme: {idx}/{totalCoarse}')
 
-        fineCandidates = self.collectFineCandidates(reachableCenters, xr, yr, zr, fineStep, radius)
+        fineCandidates = self.collectFineCandidates(
+            reachableCenters, xr, yr, zr, fineStep, radius, halfAngle, maxRadius)
         newFinePoints = [pt for pt in fineCandidates if pointKey(*pt) not in evaluated]
         totalFine = len(newFinePoints)
         self.get_logger().info(f'2. asama (cozum etrafi detay tarama): {totalFine} yeni nokta')
@@ -389,6 +477,7 @@ class WorkspaceMap(Node):
 
         if outJson:
             writeWorkspaceJson(outJson, self.baseFrame, markerSize, allItems)
+            self.get_logger().info(f'json kaydedildi: {outJson} ({len(allItems)} nokta)')
 
         self.get_logger().info(f'tamamlandi: {counts}')
 
@@ -407,7 +496,6 @@ def main():
 
 if __name__ == '__main__':
     main()
-
 
 """
 cd ~/myc280_ws

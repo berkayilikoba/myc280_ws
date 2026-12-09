@@ -28,6 +28,7 @@ setup(
             'show_workspace_markers = myc280_sim.show_workspace_markers:main',
             'tcp_approach_gui = myc280_sim.tcp_approach_gui:main',
             'workspace_limits = myc280_sim.workspace_limits:main',
+            'show_approach = myc280_sim.show_approach:main',
         ],
     },
 )
