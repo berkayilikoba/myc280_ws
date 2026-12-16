@@ -1,3 +1,7 @@
+"""
+JSON dosyasındaki çalışma alanı noktalarını okuyup RViz üzerinde mor küre işaretçileri olarak yayınlayan ROS 2 düğümü.
+"""
+
 #!/usr/bin/env python3
 
 import json
@@ -80,13 +84,10 @@ if __name__ == '__main__':
 
 
 
-
-
-
 """
 cd ~/myc280_ws
 source /opt/ros/humble/setup.bash
 source ~/myc280_ws/install/setup.bash
-python3 src/myc280_sim/myc280_sim/show_workspace_markers.py ~/myc280_ws/workspace_ikisi.json
+python3 src/myc280_sim/myc280_sim/wshow_workspace_markers.py ~/myc280_ws/workspace_ikisi.json
 """
 

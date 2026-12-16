@@ -23,11 +23,14 @@ setup(
     license='MIT',
     entry_points={
         'console_scripts': [
+            'cube_grasp = myc280_sim.cube_grasp:main',
             'cartesian_approach = myc280_sim.cartesian_approach:main',
             'random_collision_test = myc280_sim.random_collision_test:main',
             'show_workspace_markers = myc280_sim.show_workspace_markers:main',
             'tcp_approach_gui = myc280_sim.tcp_approach_gui:main',
             'workspace_limits = myc280_sim.workspace_limits:main',
+            'show_approach = myc280_sim.show_approach:main',
+            'tcp_approach_90_degree = myc280_sim.tcp_approach_90_degree:main',
         ],
     },
 )

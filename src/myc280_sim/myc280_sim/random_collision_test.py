@@ -1,3 +1,8 @@
+"""
+Rastgele eklem pozisyonları üretir, MoveIt ile hedefi ve yolu çarpışma açısından kontrol eder.
+Çarpışma yoksa robot kolunu o pozisyona götürür, varsa çarpışan link çiftlerini loglar.
+"""
+
 import random
 import time
 
@@ -11,8 +16,8 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 JOINTS = ['joint2_to_joint1', 'joint3_to_joint2', 'joint4_to_joint3',
           'joint5_to_joint4', 'joint6_to_joint5', 'joint6output_to_joint6']
 EXTRA_JOINTS = ['front_left_wheel', 'front_right_wheel',
-                'rear_left_wheel', 'rear_right_wheel']      # sabit 0 yayınlanır
-URDF_LIMITS = [2.9322, 2.3562, 2.6180, 2.5307, 2.8798, 3.0543]   # +/- rad
+                'rear_left_wheel', 'rear_right_wheel']
+URDF_LIMITS = [2.9322, 2.3562, 2.6180, 2.5307, 2.8798, 3.0543]
 
 
 class RandomCollisionTest(Node):
@@ -45,7 +50,6 @@ class RandomCollisionTest(Node):
             self.pub = self.create_publisher(
                 JointTrajectory, self.get_parameter('controller_topic').value, 10)
 
-    # ---- sahte donanım ----
     def publish_js(self):
         msg = JointState()
         msg.header.stamp = self.get_clock().now().to_msg()
@@ -65,7 +69,6 @@ class RandomCollisionTest(Node):
     def sample(self):
         return [random.uniform(-l * self.ratio, l * self.ratio) for l in URDF_LIMITS]
 
-    # ---- çarpışma kontrolü ----
     def check(self, q):
         req = GetStateValidity.Request()
         req.group_name = self.group
@@ -88,7 +91,6 @@ class RandomCollisionTest(Node):
                 return False, a, pairs
         return True, 1.0, []
 
-    # ---- hareket ----
     def go_to(self, q):
         cur = [self.current[j] for j in JOINTS]
         dur = max(max(abs(t - c) for t, c in zip(q, cur)) / self.speed, 0.5)
@@ -174,7 +176,6 @@ def main():
 
 if __name__ == '__main__':
     main()
-
 
 """
 cd ~/myc280_ws
