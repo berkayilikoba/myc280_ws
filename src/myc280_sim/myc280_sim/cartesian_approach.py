@@ -1,3 +1,10 @@
+"""
+Hedef noktayı seçer, hedef küpü MoveIt sahnesine ekler ve robot kolu için
+çarpışma kontrollü bir yaklaşma ve Kartezyen iniş yörüngesi planlar.
+Uç elemanın dikeyliğini doğrular; plan geçerliyse hedefe gider, bekler ve
+başlangıç pozisyonuna döner.
+"""
+
 import math
 import random
 import time
@@ -1745,8 +1752,6 @@ def main():
 
 if __name__ == '__main__':
     main()
-
-
 
 """
 cd ~/myc280_ws

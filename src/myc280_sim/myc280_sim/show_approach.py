@@ -1,17 +1,6 @@
-#!/usr/bin/env python3
 """
-Seçilen tek bir nokta için üstten / yandan yaklaşımı RViz'de gösteren ROS 2 düğümü.
-
-Ne yapar:
-  1. Noktayı RViz'de işaretçi (küre + yaklaşma oku + yazı) olarak koyar.
-  2. workspace_limits ile aynı mantıkla IK çözümlerini arar (radyal yön +/- yaw aralığı).
-  3. Bulunan her çözüm için /check_state_validity ile çarpışma kontrolü yapar ve çarpışan
-     link çiftlerini log'a yazar.
-  4. Yaklaşma yolunu (ön-tutuş noktasından noktaya) /display_planned_path üzerinden RViz'de
-     animasyon olarak oynatır. Birden fazla çözüm varsa sırayla gösterilir.
-
-Çarpışma kontrolüyle çözüm bulunamazsa kontrol kapatılarak tekrar denenir ve bulunan çözüm
-"çarpışmalı" olarak kırmızı işaretlenip gösterilir; böylece neden elendiği görülebilir.
+Verilen nokta için üstten ve/veya yandan IK çözümleri arar, çözümleri çarpışma
+açısından kontrol eder ve yaklaşma yolunu RViz'de işaretçi ve animasyonla gösterir.
 """
 
 import math

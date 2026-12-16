@@ -1,5 +1,6 @@
 """
-Rastgele eklem pozisyonları üretip MoveIt ile çarpışma kontrolü yapan ve güvenli hedeflere hareket ettiren ROS 2 test düğümü.
+Rastgele eklem pozisyonları üretir, MoveIt ile hedefi ve yolu çarpışma açısından kontrol eder.
+Çarpışma yoksa robot kolunu o pozisyona götürür, varsa çarpışan link çiftlerini loglar.
 """
 
 import random

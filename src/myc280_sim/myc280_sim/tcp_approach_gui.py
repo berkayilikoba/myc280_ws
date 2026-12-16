@@ -2,11 +2,9 @@
 # -*- coding: utf-8 -*-
 
 """
-Eklem kontrolü, TCP poz kaydetme/yükleme, çarpışma kontrolü ve yaklaşımlı hedef hareketi sunan Tkinter arayüzü ve ROS 2 kontrol düğümü.
+Robot kolunu Tkinter sliderlarıyla kontrol eder; TCP pozunu kaydedip yükler ve hedefe
+dikey yaklaşma, Kartezyen iniş, geri çekilme ve home'a dönüş adımlarını yürütür.
 """
-
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 
 import json
 import math

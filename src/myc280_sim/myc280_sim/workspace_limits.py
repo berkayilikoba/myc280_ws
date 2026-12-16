@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
 """
-Robotun önündeki 90 derecelik sektörde (base eksenine göre +/-45 derece) çalışma hacmindeki
-noktaların üst ve yan yaklaşımla erişilebilirliğini tarayıp RViz işaretçileri ve JSON çıktıları üreten ROS 2 düğümü.
-
-Yaklaşım yönleri:
-  - top  : alet Z ekseni dümdüz aşağı bakar (alet düzlemi yere paralel). Yaw, noktanın radyal yönüne göre
-           +/- yaw_range_deg aralığında taranır.
-  - side : alet Z ekseni (yaklaşma ekseni) yatay ve noktaya radyal yönde (base -> nokta doğrultusu) gelir.
-           Yaw yine radyal yöne göre +/- yaw_range_deg aralığında taranır.
+Robotun önündeki 90 derecelik sektörde noktaları üstten ve yandan yaklaşımla IK ve
+iniş yolu açısından tarar. Erişilebilirliği RViz'de renkli işaretçilerle gösterir
+ve sonuçları JSON dosyalarına kaydeder.
 """
 
 import json
