@@ -20,14 +20,20 @@ source install/setup.bash
 ## Çalıştırma
 
 ### Örnek Komut
+```bash
+cd ~/myc280_ws
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 launch myc280_moveit_config demo.launch.py
+```
 
 ```bash
 cd ~/myc280_ws && source install/setup.bash
 ros2 run robot_kol end_to_end --ros-args \
   -p mode:=onayli \
   -p cube_z_scale:=2.0 \
-  -p manual_coords:=false \
-  -p cube_x:=0.16 \
+  -p manual_coords:=true \
+  -p cube_x:=0.22 \
   -p cube_y:=0.0 \
   -p cube_z:=0.05 \
   -p sim_zero_az_deg:=0.0
