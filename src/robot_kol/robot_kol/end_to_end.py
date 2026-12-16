@@ -25,7 +25,6 @@ from moveit_msgs.srv import (
 )
 from rclpy.duration import Duration as RclpyDuration
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import JointState
 from shape_msgs.msg import SolidPrimitive
@@ -314,7 +313,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Küp Tutma - Robota Gönderme Onayı</title>
 <style>
-  * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+- { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
   body { margin: 0; background: #121417; color: #e6e9ef; padding: 12px; }
   .layout { display: grid; grid-template-columns: 1fr 360px; gap: 12px; max-width: 1460px; margin: 0 auto; }
   @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } }
@@ -695,7 +694,6 @@ class CubeGraspDescendNode(Node):
             ('plan_frame', 'joint1'),
             ('nesne_algi_topic', '/kavrama/nesne_algi'),
             ('nesne_robotta_topic', '/kavrama/nesne_robotta'),
-            ('nesne_robotta_max_age_s', 10.0),
             ('algi_timeout_s', 15.0),
             ('random', False),
             ('cycles', 0),
@@ -789,6 +787,12 @@ class CubeGraspDescendNode(Node):
             raw_cube_z,
         )
         self.manual_coords: bool = bool(self.get_parameter('manual_coords').value)
+        if not self.manual_coords:
+            p_x = self.get_parameter('cube_x').get_parameter_value().type
+            p_y = self.get_parameter('cube_y').get_parameter_value().type
+            p_z = self.get_parameter('cube_z').get_parameter_value().type
+            if any(t != 0 for t in (p_x, p_y, p_z)):
+                self.manual_coords = True
         self.cube_size: float = max(0.005, float(self.get_parameter('cube_size').value))
         self.cube_z_scale: float = float(self.get_parameter('cube_z_scale').value)
         self.gripper_len: float = max(0.0, float(self.get_parameter('gripper_len').value))
@@ -916,14 +920,10 @@ class CubeGraspDescendNode(Node):
         self.safe_stopped: bool = False
         self.collision_active: bool = False
 
-        self.nesne_robotta_max_age_s: float = max(
-            0.1, float(self.get_parameter('nesne_robotta_max_age_s').value)
-        )
         self._algi_lock = threading.Lock()
         self._algi_event = threading.Event()
         self._pending_algi_xyz: Optional[Tuple[float, float, float]] = None
         self._pending_algi_source: str = ''
-        self._pending_algi_recv_mono: float = 0.0
 
         self.ui_closed: bool = False
         self.decision: Optional[str] = None
@@ -948,23 +948,11 @@ class CubeGraspDescendNode(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
-        robotta_qos = QoSProfile(
-            history=HistoryPolicy.KEEP_LAST,
-            depth=1,
-            reliability=ReliabilityPolicy.RELIABLE,
-            durability=DurabilityPolicy.TRANSIENT_LOCAL,
-        )
-        algi_qos = QoSProfile(
-            history=HistoryPolicy.KEEP_LAST,
-            depth=10,
-            reliability=ReliabilityPolicy.BEST_EFFORT,
-            durability=DurabilityPolicy.VOLATILE,
+        self.create_subscription(
+            PointStamped, self.nesne_algi_topic, self._onNesneAlgi, 10
         )
         self.create_subscription(
-            PointStamped, self.nesne_algi_topic, self._onNesneAlgi, algi_qos
-        )
-        self.create_subscription(
-            PointStamped, self.nesne_robotta_topic, self._onNesneRobotta, robotta_qos
+            PointStamped, self.nesne_robotta_topic, self._onNesneRobotta, 10
         )
 
         self.js_pub = None
@@ -1043,21 +1031,19 @@ class CubeGraspDescendNode(Node):
         if xyz is None:
             return
         with self._algi_lock:
-            if self._pending_algi_xyz is None:
-                self._pending_algi_xyz = xyz
-                self._pending_algi_source = self.nesne_algi_topic
-                self._pending_algi_recv_mono = time.monotonic()
-                self._algi_event.set()
+            self._pending_algi_xyz = xyz
+            self._pending_algi_source = self.nesne_algi_topic
+            self._algi_event.set()
 
     def _onNesneRobotta(self, msg: PointStamped) -> None:
         xyz = self._transformPointStampedToBaseFootprint(msg, 'base_footprint')
         if xyz is None:
             return
         with self._algi_lock:
-            self._pending_algi_xyz = xyz
-            self._pending_algi_source = self.nesne_robotta_topic
-            self._pending_algi_recv_mono = time.monotonic()
-            self._algi_event.set()
+            if self._pending_algi_xyz is None:
+                self._pending_algi_xyz = xyz
+                self._pending_algi_source = self.nesne_robotta_topic
+                self._algi_event.set()
 
     def waitForNextObjectInBaseFootprint(
         self, timeout_s: float
@@ -1066,18 +1052,11 @@ class CubeGraspDescendNode(Node):
         while rclpy.ok() and not self.ui_closed and time.monotonic() < deadline:
             with self._algi_lock:
                 if self._pending_algi_xyz is not None:
-                    age = time.monotonic() - self._pending_algi_recv_mono
                     xyz = self._pending_algi_xyz
                     src = self._pending_algi_source
                     self._pending_algi_xyz = None
                     self._pending_algi_source = ''
-                    self._pending_algi_recv_mono = 0.0
                     self._algi_event.clear()
-                    if src == self.nesne_robotta_topic and age > self.nesne_robotta_max_age_s:
-                        self.logWarn(
-                            f'{self.nesne_robotta_topic} mesajı eski ({age:.1f} sn > {self.nesne_robotta_max_age_s:.1f} sn), atlandı.'
-                        )
-                        continue
                     return xyz, src
             rclpy.spin_once(self, timeout_sec=0.02)
             self.uiPump()
@@ -1847,6 +1826,7 @@ class CubeGraspDescendNode(Node):
     ) -> bool:
         active_waypoints = list(waypoints)
         mode_label = 'Grasp Planı'
+        prepared_carry_waypoints: Optional[List[List[float]]] = None
         self.showPlan(cycle_num, cube_xyz, active_waypoints, mode_label)
         problems = self.checkLimits(active_waypoints)
 
@@ -1863,6 +1843,18 @@ class CubeGraspDescendNode(Node):
             ok, msg = self.sendToRobot(active_waypoints)
             if ok:
                 self.sent_count += 1
+                self.setStatus(
+                    'Konuma ulaşıldı, 2.0 sn bekleniyor...',
+                    '#1a5fb4',
+                )
+                self.spinFor(2.0)
+                self.setStatus('Gripper kapatılıyor...', '#b26a00')
+                self.closeGripper()
+                self.setStatus(
+                    'Gripper kapatıldı, 2.0 sn bekleniyor...',
+                    '#b26a00',
+                )
+                self.spinFor(2.0)
                 self.setStatus(f'GÜVENLİ MOD: {msg}', '#2e7d32')
                 return True
             self.setStatus(f'GÜVENLİ MOD: {msg}', '#b71c1c')
@@ -1899,28 +1891,45 @@ class CubeGraspDescendNode(Node):
                 self.setStatus("RViz'de tekrar oynatılıyor...")
                 self.playPreview(plan)
                 active_waypoints = list(waypoints)
+                prepared_carry_waypoints = None
                 mode_label = 'Grasp Planı'
                 self.showPlan(cycle_num, cube_xyz, active_waypoints, mode_label)
                 problems = self.checkLimits(active_waypoints)
                 continue
             if decision == 'carry':
-                self.setStatus("Taşı: Gripper kapalı halde Home pozisyonuna dönülüyor...", '#6a1b9a')
-                self.closeGripper()
-                self.moveSlowlyToHome(keep_closed=True)
-                self.setStatus("Taşı: J1 üzerinden 90° dönmüş konum için IK hesaplanıyor...", '#6a1b9a')
-                q_carry = self.solveCarryJoints(90.0)
-                if q_carry is None:
-                    self.setStatus("Taşı: 90° dönmüş konum için IK çözümü bulunamadı.", '#b71c1c')
-                    continue
-                active_waypoints = self.buildCarryWaypoints(q_carry)
-                mode_label = 'Taşı (Home -> J1 +90° IK, Gripper Açılacak)'
+                if prepared_carry_waypoints is None:
+                    self.setStatus("Taşı: J1 üzerinden 90° dönmüş konum için IK hesaplanıyor...", '#6a1b9a')
+                    q_carry = self.solveCarryJoints(90.0)
+                    if q_carry is None:
+                        self.setStatus("Taşı: 90° dönmüş konum için IK çözümü bulunamadı.", '#b71c1c')
+                        continue
+                    prepared_carry_waypoints = self.buildCarryWaypoints(q_carry)
+                active_waypoints = list(prepared_carry_waypoints)
+                mode_label = 'Taşı (J1 +90°)'
                 self.showPlan(cycle_num, cube_xyz, active_waypoints, mode_label)
-                self.setStatus("RViz'de 90° taşıma planı oynatılıyor...", '#6a1b9a')
-                self.playDuration(active_waypoints, max(0.8, self.move_duration * 0.35), direct=True)
-                self.current = dict(zip(JOINTS, q_carry))
-                self.current[JOINTS[J6_INDEX]] = J6_FIXED_RAD
-                self.refreshJointsPanel(force=True)
                 problems = self.checkLimits(active_waypoints)
+                if problems:
+                    self.setStatus(
+                        'EKLEM SINIRI AŞILDI, gönderim engellendi:\n' + '\n'.join(problems[:4]), '#b71c1c'
+                    )
+                    continue
+                self.setStatus("Taşı: Robota gönderiliyor...", '#6a1b9a')
+                ok, msg = self.sendToRobot(active_waypoints)
+                if ok:
+                    sent = True
+                    self.sent_count += 1
+                    self.setStatus("Taşı: RViz'de 90° taşıma hareketi oynatılıyor...", '#6a1b9a')
+                    self.playDuration(active_waypoints, max(0.8, self.move_duration * 0.35), direct=True)
+                    self.current = dict(zip(JOINTS, active_waypoints[-1]))
+                    self.current[JOINTS[J6_INDEX]] = J6_FIXED_RAD
+                    self.refreshJointsPanel(force=True)
+                    self.setStatus("Taşı: Konuma ulaşıldı, 2.0 sn bekleniyor...", '#6a1b9a')
+                    self.spinFor(2.0)
+                    self.setStatus("Taşı: Nesneyi bırakmak için gripper açılıyor...", '#2e7d32')
+                    self.openGripper()
+                    self.setStatus(msg + "\n90° taşıma tamamlandı, 2 sn beklendi ve gripper açıldı.", '#2e7d32')
+                else:
+                    self.setStatus(msg, '#b71c1c')
                 continue
             if decision == 'home':
                 self.setStatus("Home konumuna dönülüyor ve gripper açılıyor...", '#1565c0')
@@ -1951,25 +1960,26 @@ class CubeGraspDescendNode(Node):
                     self.sent_count += 1
                     if mode_label == 'Grasp Planı':
                         self.setStatus(
-                            f'Konuma ulaşıldı, {self.grasp_close_delay_s:.1f} sn bekleniyor...',
+                            'Konuma ulaşıldı, 2.0 sn bekleniyor...',
                             '#1a5fb4',
                         )
-                        self.spinFor(self.grasp_close_delay_s)
+                        self.spinFor(2.0)
                         self.setStatus('Gripper kapatılıyor...', '#b26a00')
                         self.closeGripper()
                         self.setStatus(
-                            msg + "\nGripper kapatıldı. Taşımak için 'Taşı' butonuna basabilirsin.",
+                            'Gripper kapatıldı, 2.0 sn bekleniyor...',
+                            '#b26a00',
+                        )
+                        self.spinFor(2.0)
+                        q_carry = self.solveCarryJoints(90.0)
+                        if q_carry is not None:
+                            prepared_carry_waypoints = self.buildCarryWaypoints(q_carry)
+                        self.setStatus(
+                            msg + "\nGripper kapatıldı ve 2 sn beklendi. Taşımak için 'Taşı' butonuna basabilirsin.",
                             '#2e7d32',
                         )
                     else:
-                        self.setStatus(
-                            f'Taşıma konumuna ulaşıldı, {self.grasp_close_delay_s:.1f} sn bekleniyor...',
-                            '#1a5fb4',
-                        )
-                        self.spinFor(self.grasp_close_delay_s)
-                        self.setStatus('Nesneyi bırakmak için gripper açılıyor...', '#2e7d32')
-                        self.openGripper()
-                        self.setStatus(msg + '\nGripper açıldı.', '#2e7d32')
+                        self.setStatus(msg, '#2e7d32')
                     continue
                 self.setStatus(msg + '\nTekrar deneyebilirsin.', '#b71c1c')
         return sent
@@ -2813,7 +2823,6 @@ class CubeGraspDescendNode(Node):
     def playPreview(self, plan: dict) -> None:
         self.playDuration(plan['to_pre_path'], self.move_duration * 0.55)
         self.playDuration(plan['descend_path'], max(0.4, self.move_duration * 0.45))
-        self.spinFor(self.hold_time)
         if self.send_return:
             self.returnHome(0, plan['return_path'])
 
@@ -2902,17 +2911,11 @@ class CubeGraspDescendNode(Node):
 
             stand_cm = max(0.0, self.gripper_len - self.grasp_descend) * 100.0
             self.logInfo(
-                f'#{cycle_num} Çarpışma yok, hareket öncesi gripper açılıyor...'
-            )
-            self.openGripper()
-            self.logInfo(
-                f'#{cycle_num} RViz\'de küpün tam üstüne gidilip dikey olarak '
+                f'#{cycle_num} Çarpışma yok, RViz\'de küpün tam üstüne gidilip dikey olarak '
                 f'{stand_cm:.1f} cm üstüne inilecek.'
             )
             self.setStatus("RViz'de hareket oynatılıyor...")
             self.playPreview(plan)
-            self.logInfo(f'#{cycle_num} Hedef pozisyona inildi, gripper kapatılıyor...')
-            self.closeGripper()
 
             waypoints = self.buildRobotWaypoints(plan)
             if self._httpd is not None and not self.ui_closed:
@@ -2954,6 +2957,10 @@ class CubeGraspDescendNode(Node):
             return
 
         self.removeCube()
+        self.current = dict(zip(JOINTS, HOME_Q))
+        self.current[JOINTS[J6_INDEX]] = J6_FIXED_RAD
+        self.publishJointStates()
+        self.spinFor(0.3)
         self.openGripper()
 
         total_cycles = 0
